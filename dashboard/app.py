@@ -1,4 +1,3 @@
-import os
 import threading
 
 import dash
@@ -408,9 +407,6 @@ def render_page(active, sector, fund_company, ticker, ticker_nifty, vol_min):
 
 
 def main() -> None:
-    if os.environ.get("WERKZEUG_RUN_MAIN") == "true":
-        scheduler_module.start_scheduler()
-
     app.run(debug=True, port=8050)
 
 

@@ -2,9 +2,7 @@ import logging
 import os
 from logging.handlers import TimedRotatingFileHandler
 
-import psycopg2
 from dotenv import load_dotenv
-from psycopg2 import sql
 from sqlalchemy import create_engine
 from sqlalchemy.engine import URL
 
@@ -35,6 +33,7 @@ def get_database_url() -> str:
     if database_url:
         return database_url
 
+
     return URL.create(
         drivername="postgresql+psycopg2",
         username=os.getenv("PGUSER", "postgres"),
@@ -42,7 +41,12 @@ def get_database_url() -> str:
         host=os.getenv("PGHOST", "localhost"),
         port=int(os.getenv("PGPORT", "5432")),
         database=os.getenv("PGDATABASE", "postgres"),
+        query={
+            "sslmode": "require",
+            "channel_binding": "require",
+        },
     )
+
 
 
 def get_engine():
@@ -50,33 +54,8 @@ def get_engine():
 
 
 def ensure_database_exists() -> None:
-    target_db = os.getenv("PGDATABASE", "postgres")
-
-    if target_db.lower() == "postgres":
-        return
-
-    conn = psycopg2.connect(
-        dbname="postgres",
-        user=os.getenv("PGUSER", "postgres"),
-        password=os.getenv("PGPASSWORD", "postgres"),
-        host=os.getenv("PGHOST", "localhost"),
-        port=os.getenv("PGPORT", "5432"),
-    )
-
-    try:
-        conn.autocommit = True
-        with conn.cursor() as cur:
-            cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (target_db,))
-            exists = cur.fetchone() is not None
-
-            if not exists:
-                cur.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(target_db)))
-                logging.info(f"Database created: {target_db}")
-                print(f"✅ Database '{target_db}' created")
-            else:
-                logging.info(f"Database exists: {target_db}")
-    finally:
-        conn.close()
+    """Database provisioning is handled externally (for example, by Neon)."""
+    logging.info("Skipping database creation; using configured database.")
 
 
 def migrate_price_history_schema(engine) -> None:

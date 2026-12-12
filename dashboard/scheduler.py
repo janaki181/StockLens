@@ -28,7 +28,7 @@ _last_success_date = None
 _last_run_at = None
 _running = False
 _refresh_version = 0
-_last_message = "Scheduler ready."
+_last_message = "Automatic scheduler disabled. Use the manual trigger to run the pipeline."
 
 
 def _ist_now() -> datetime:
