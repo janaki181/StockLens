@@ -72,6 +72,19 @@ Data Collection → Data Cleaning → Feature Engineering → Database → Dashb
 
 ---
 
+## ▶ Run Locally
+
+Install the dependencies and start the dashboard from the project root:
+
+```bash
+pip install -r requirements.txt
+python app.py
+```
+
+The dashboard runs on `http://127.0.0.1:8050` and includes an in-app APScheduler job that runs the data pipeline on weekdays at 4:00 PM IST.
+
+---
+
 ---
 
 ## 📊 Use Cases

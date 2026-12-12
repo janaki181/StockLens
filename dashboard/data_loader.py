@@ -80,3 +80,14 @@ def get_sectors(stock_df: pd.DataFrame) -> list[str]:
     if stock_df.empty or "sector" not in stock_df.columns:
         return []
     return sorted(stock_df["sector"].dropna().astype(str).unique().tolist())
+
+
+def get_latest_stock_data_date() -> str | None:
+    """Get the latest date from stock_data table (lightweight query for polling)."""
+    query = "SELECT MAX(DATE(date)) AS latest_date FROM stock_data"
+    try:
+        result = pd.read_sql(query, get_engine_cached())
+        latest = result["latest_date"].iloc[0]
+        return str(latest) if pd.notna(latest) else None
+    except Exception:
+        return None

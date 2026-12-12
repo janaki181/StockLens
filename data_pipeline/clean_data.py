@@ -157,6 +157,10 @@ def main() -> None:
         return
 
     cleaned_df = clean_stock_data(raw_df)
+    if cleaned_df.empty:
+        raise RuntimeError(
+            "No valid stock rows to save: all collected rows are missing a usable closing price."
+        )
     save_clean_data(cleaned_df, engine)
 
     print("\n── CLEAN PREVIEW ──")

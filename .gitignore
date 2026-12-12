@@ -3,8 +3,9 @@
 venv/
 __pycache__/
 *.pyc
-
+*.pyo
 *.log
+*.sql
 *.db
 
 .DS_Store
@@ -12,4 +13,3 @@ Thumbs.db
 
 .vscode/
 .idea/
-.sql

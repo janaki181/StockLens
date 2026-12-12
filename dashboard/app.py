@@ -1,23 +1,55 @@
+import os
+import threading
+
 import dash
 import dash_bootstrap_components as dbc
-from dash import Input, Output, callback, dcc, html
+from dash import Input, Output, State, callback, dcc, html
 
-from data_loader import get_sectors, get_tickers, load_price_history, load_stock_data
+from data_pipeline import scheduler as scheduler_module
+from data_loader import get_latest_stock_data_date, get_sectors, get_tickers, load_price_history, load_stock_data
 from pages.page1_sector import register_page1_callbacks, render_page1
 from pages.page2_fundamentals import render_page2
 from pages.page3_deep_dive import render_page3
 from pages.page4_vs_nifty import render_page4
 from pages.page5_alerts import render_page5
 
-# Load data once at startup.
-stock = load_stock_data()
-price = load_price_history()
+DATA_LOCK = threading.Lock()
 
-tickers = get_tickers(stock)
-sectors = get_sectors(stock)
 
-default_ticker = tickers[0] if tickers else None
-default_sector = sectors[0] if sectors else None
+stock = None
+price = None
+tickers = []
+sectors = []
+default_ticker = None
+default_sector = None
+loaded_data_date = None  # Track which date we last loaded from DB
+
+
+def _load_dashboard_data() -> None:
+    global stock, price, tickers, sectors, default_ticker, default_sector, loaded_data_date
+
+    new_stock = load_stock_data()
+    new_price = load_price_history()
+    new_tickers = get_tickers(new_stock)
+    new_sectors = get_sectors(new_stock)
+    new_loaded_date = get_latest_stock_data_date()  # Capture the date we loaded
+
+    with DATA_LOCK:
+        stock = new_stock
+        price = new_price
+        tickers = new_tickers
+        sectors = new_sectors
+        default_ticker = tickers[0] if tickers else None
+        default_sector = sectors[0] if sectors else None
+        loaded_data_date = new_loaded_date
+
+
+def _get_dashboard_state():
+    with DATA_LOCK:
+        return stock, price, tickers, sectors, default_ticker, default_sector
+
+
+_load_dashboard_data()
 
 app = dash.Dash(
     __name__,
@@ -25,7 +57,20 @@ app = dash.Dash(
     suppress_callback_exceptions=True,
 )
 
-register_page1_callbacks(app, stock)
+
+@app.server.post("/api/refresh-data")
+def refresh_dashboard_data():
+    """Reload database data after an externally run pipeline completes."""
+    _load_dashboard_data()
+    return {"loaded_data_date": loaded_data_date, "companies": len(tickers)}
+
+
+def get_stock_snapshot():
+    with DATA_LOCK:
+        return stock
+
+
+register_page1_callbacks(app, get_stock_snapshot)
 
 PAGES = ["Sector Pulse", "Fundamentals", "Company Deep Dive", "vs NIFTY", "Alerts"]
 
@@ -52,6 +97,18 @@ BTN_ACTIVE = {**BTN_BASE, "color": "#1f6feb", "borderBottom": "2px solid #1f6feb
 
 
 def _controls_row():
+    _, _, current_tickers, current_sectors, current_default_ticker, current_default_sector = _get_dashboard_state()
+    current_stock, _, _, _, _, _ = _get_dashboard_state()
+    company_options = []
+    if current_stock is not None and not current_stock.empty:
+        company_options = [
+            {
+                "label": f"{row.company_name} ({row.ticker})",
+                "value": row.ticker,
+            }
+            for row in current_stock[["ticker", "company_name"]].dropna().drop_duplicates().sort_values("company_name").itertuples(index=False)
+        ]
+
     return html.Div(
         style={"display": "flex", "gap": "16px", "alignItems": "center", "flexWrap": "wrap"},
         children=[
@@ -68,8 +125,8 @@ def _controls_row():
                     html.Label("Sector", style={"color": "#4f6275", "fontSize": "13px"}),
                     dcc.Dropdown(
                         id="sector-filter",
-                        options=[{"label": s, "value": s} for s in sectors],
-                        value=[default_sector] if default_sector else [],
+                        options=[{"label": s, "value": s} for s in current_sectors],
+                        value=[current_default_sector] if current_default_sector else [],
                         multi=True,
                         clearable=True,
                         style={"width": "360px", "fontSize": "13px"},
@@ -82,13 +139,7 @@ def _controls_row():
                     html.Label("Company", style={"color": "#4f6275", "fontSize": "13px"}),
                     dcc.Dropdown(
                         id="fund-company-filter",
-                        options=[
-                            {
-                                "label": f"{row.company_name} ({row.ticker})",
-                                "value": row.ticker,
-                            }
-                            for row in stock[["ticker", "company_name"]].dropna().drop_duplicates().sort_values("company_name").itertuples(index=False)
-                        ],
+                        options=company_options,
                         value=[],
                         multi=True,
                         clearable=True,
@@ -102,8 +153,8 @@ def _controls_row():
                     html.Label("Company", style={"color": "#4f6275", "fontSize": "13px"}),
                     dcc.Dropdown(
                         id="ticker-filter",
-                        options=[{"label": t, "value": t} for t in tickers],
-                        value=[default_ticker] if default_ticker else [],
+                        options=[{"label": t, "value": t} for t in current_tickers],
+                        value=[current_default_ticker] if current_default_ticker else [],
                         multi=True,
                         clearable=True,
                         style={"width": "360px", "fontSize": "13px"},
@@ -116,8 +167,8 @@ def _controls_row():
                     html.Label("Company", style={"color": "#4f6275", "fontSize": "13px"}),
                     dcc.Dropdown(
                         id="ticker-filter-nifty",
-                        options=[{"label": t, "value": t} for t in tickers],
-                        value=[default_ticker] if default_ticker else [],
+                        options=[{"label": t, "value": t} for t in current_tickers],
+                        value=[current_default_ticker] if current_default_ticker else [],
                         multi=True,
                         clearable=True,
                         style={"width": "360px", "fontSize": "13px"},
@@ -148,11 +199,51 @@ app.layout = html.Div(
     style={"background": "#f6f8fb", "minHeight": "100vh", "fontFamily": "Segoe UI, sans-serif"},
     children=[
         html.Div(
-            style={"padding": "20px 32px 0", "background": "#ffffff"},
+            style={
+                "padding": "20px 32px 0",
+                "background": "#ffffff",
+                "display": "flex",
+                "justifyContent": "space-between",
+                "gap": "16px",
+                "alignItems": "flex-start",
+            },
             children=[
-                html.H1(
-                    "NIFTY 50 Intelligence Dashboard",
-                    style={"color": "#1f2d3d", "fontSize": "22px", "fontWeight": "600", "margin": "0 0 16px"},
+                html.Div(
+                    children=[
+                        html.H1(
+                            "NIFTY 50 Intelligence Dashboard",
+                            style={"color": "#1f2d3d", "fontSize": "22px", "fontWeight": "600", "margin": "0 0 8px"},
+                        ),
+                        html.Div(
+                            "Runs the pipeline on a weekday schedule and refreshes the dashboard automatically.",
+                            style={"color": "#607080", "fontSize": "13px"},
+                        ),
+                    ]
+                ),
+                html.Div(
+                    style={"display": "flex", "flexDirection": "column", "alignItems": "flex-end", "gap": "8px"},
+                    children=[
+                        html.Button(
+                            "▶ Run Pipeline Now",
+                            id="manual-run-btn",
+                            n_clicks=0,
+                            style={
+                                "background": "#1f6feb",
+                                "color": "#ffffff",
+                                "border": "none",
+                                "borderRadius": "8px",
+                                "padding": "10px 14px",
+                                "cursor": "pointer",
+                                "fontSize": "13px",
+                                "fontWeight": "600",
+                            },
+                        ),
+                        html.Div(
+                            id="pipeline-status",
+                            children=scheduler_module.get_status()["message"],
+                            style={"color": "#607080", "fontSize": "12px", "textAlign": "right", "maxWidth": "360px"},
+                        ),
+                    ],
                 ),
             ],
         ),
@@ -166,6 +257,7 @@ app.layout = html.Div(
         ),
         html.Div(id="controls-bar", style={"padding": "16px 32px 0", "background": "#ffffff"}, children=_controls_row()),
         html.Div(id="page-content", style={"padding": "24px 32px"}),
+        dcc.Interval(id="data-refresh-interval", interval=1_800_000, n_intervals=0),  # 30 minutes
         dcc.Store(id="active-page", data=0),
     ],
 )
@@ -232,22 +324,58 @@ def toggle_controls(active):
 def sync_fundamentals_company_dropdown(sector_value, selected_companies):
     selected_sectors = sector_value if isinstance(sector_value, list) else ([sector_value] if sector_value else [])
 
-    scoped = stock.copy()
-    if selected_sectors:
+    current_stock, _, _, _, _, _ = _get_dashboard_state()
+    scoped = current_stock.copy() if current_stock is not None else current_stock
+    if scoped is not None and not scoped.empty and selected_sectors:
         scoped = scoped[scoped["sector"].isin(selected_sectors)]
 
-    options = [
-        {
-            "label": f"{row.company_name} ({row.ticker})",
-            "value": row.ticker,
-        }
-        for row in scoped[["ticker", "company_name"]].dropna().drop_duplicates().sort_values("company_name").itertuples(index=False)
-    ]
+    options = []
+    if scoped is not None and not scoped.empty:
+        options = [
+            {
+                "label": f"{row.company_name} ({row.ticker})",
+                "value": row.ticker,
+            }
+            for row in scoped[["ticker", "company_name"]].dropna().drop_duplicates().sort_values("company_name").itertuples(index=False)
+        ]
 
     current_values = selected_companies if isinstance(selected_companies, list) else ([selected_companies] if selected_companies else [])
     allowed = {item["value"] for item in options}
     sanitized = [item for item in current_values if item in allowed]
     return options, sanitized
+
+
+@callback(
+    Output("pipeline-status", "children"),
+    Input("data-refresh-interval", "n_intervals"),
+    Input("manual-run-btn", "n_clicks"),
+    prevent_initial_call=True,
+)
+def update_pipeline_status(_n_intervals, n_clicks):
+    """Handle both polling and manual trigger for pipeline status."""
+    ctx = dash.callback_context
+    
+    if ctx.triggered_id == "manual-run-btn" and n_clicks:
+        # Manual trigger button clicked
+        result = scheduler_module.request_manual_run()
+        return result["message"]
+    
+    # Polling interval or initial
+    status = scheduler_module.get_status()
+    
+    if status["running"]:
+        return status["message"]
+    
+    # Lightweight query: is the DB newer than what we have loaded?
+    latest_db_date = get_latest_stock_data_date()
+    with DATA_LOCK:
+        current_loaded = loaded_data_date
+    
+    if latest_db_date and latest_db_date != current_loaded:
+        _load_dashboard_data()
+        return f"Data refreshed at {status['last_run_at']}. {status['message']}"
+    
+    return status["message"]
 
 
 @callback(
@@ -260,23 +388,31 @@ def sync_fundamentals_company_dropdown(sector_value, selected_companies):
     Input("vol-slider", "value"),
 )
 def render_page(active, sector, fund_company, ticker, ticker_nifty, vol_min):
-    selected_sectors = _normalize_multi(sector, default_sector)
+    current_stock, current_price, _, _, current_default_ticker, current_default_sector = _get_dashboard_state()
+    selected_sectors = _normalize_multi(sector, current_default_sector)
     selected_fund_companies = fund_company if isinstance(fund_company, list) else ([fund_company] if fund_company else [])
-    selected_tickers = _normalize_multi(ticker, default_ticker)
-    selected_tickers_nifty = _normalize_multi(ticker_nifty, default_ticker)
+    selected_tickers = _normalize_multi(ticker, current_default_ticker)
+    selected_tickers_nifty = _normalize_multi(ticker_nifty, current_default_ticker)
 
     if active == 0:
-        return render_page1(stock)
+        return render_page1(current_stock)
     if active == 1:
-        return render_page2(stock, selected_sectors, selected_fund_companies)
+        return render_page2(current_stock, selected_sectors, selected_fund_companies)
     if active == 2:
-        return render_page3(price, selected_tickers)
+        return render_page3(current_price, selected_tickers)
     if active == 3:
-        return render_page4(price, selected_tickers_nifty)
+        return render_page4(current_price, selected_tickers_nifty)
     if active == 4:
-        return render_page5(stock, price, vol_min or 1.5)
+        return render_page5(current_stock, current_price, vol_min or 1.5)
     return html.Div()
 
 
-if __name__ == "__main__":
+def main() -> None:
+    if os.environ.get("WERKZEUG_RUN_MAIN") == "true":
+        scheduler_module.start_scheduler()
+
     app.run(debug=True, port=8050)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,12 @@
+APScheduler>=3.10,<4
+pytz>=2024.1
+Dash>=2.17
+Flask>=3.0
+dash-bootstrap-components>=1.6
+pandas>=2.2
+plotly>=5.22
+yfinance>=0.2
+SQLAlchemy>=2.0
+psycopg2-binary>=2.9
+requests>=2.31
+python-dotenv>=1.0

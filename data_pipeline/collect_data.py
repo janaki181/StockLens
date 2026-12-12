@@ -11,7 +11,7 @@ import pandas as pd
 import requests
 import time
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import inspect, text
 
@@ -254,8 +254,21 @@ def fetch_company_data(ticker: str) -> dict | None:
         # We need 30+ rows to compute volume_30d_avg
         # iloc[-1] still gives today's price — last row of the range
         hist = stock.history(period="35d", interval="1d")
+        if hist.empty:
+            today = datetime.today().date()
+            hist = stock.history(
+                start=(today - timedelta(days=45)).isoformat(),
+                end=(today + timedelta(days=1)).isoformat(),
+                interval="1d",
+                auto_adjust=False,
+            )
+
+        if not hist.empty and "Close" in hist.columns:
+            hist = hist.dropna(subset=["Close"])
 
         if not hist.empty:
+            # Use the actual latest trading session, including on weekends and holidays.
+            result["date"] = pd.Timestamp(hist.index[-1]).date()
             # Today's price — last row
             result["open"]   = round(float(hist["Open"].iloc[-1]),  2)
             result["high"]   = round(float(hist["High"].iloc[-1]),  2)
@@ -311,16 +324,51 @@ def fetch_company_data(ticker: str) -> dict | None:
 # HELPER: QoQ REVENUE GROWTH — unchanged
 # ─────────────────────────────────────────────
 def get_qoq_growth(stock: yf.Ticker) -> float | None:
-    try:
-        q = stock.quarterly_financials
-        if q is None or q.empty or "Total Revenue" not in q.index:
-            return None
-        rev = q.loc["Total Revenue"]
-        if len(rev) < 2 or rev.iloc[1] == 0:
-            return None
-        return round(((rev.iloc[0] - rev.iloc[1]) / rev.iloc[1]) * 100, 2)
-    except Exception:
-        return None
+    # yfinance may label the revenue row "Operating Revenue" instead of
+    # "Total Revenue", and quarterly_income_stmt is its current statement API.
+    revenue_labels = ("total revenue", "operating revenue", "revenue")
+
+    for statement_name in ("quarterly_income_stmt", "quarterly_financials"):
+        try:
+            statement = getattr(stock, statement_name)
+        except Exception as exc:
+            logging.debug("Could not read %s: %s", statement_name, exc)
+            continue
+
+        if statement is None or statement.empty:
+            continue
+
+        row_labels = {str(label).strip().casefold(): label for label in statement.index}
+        revenue_label = next((row_labels[label] for label in revenue_labels if label in row_labels), None)
+        if revenue_label is None:
+            continue
+
+        revenue = statement.loc[revenue_label]
+        if isinstance(revenue, pd.DataFrame):
+            revenue = revenue.iloc[0]
+        values = pd.to_numeric(revenue, errors="coerce")
+
+        # yfinance normally returns newest quarter first. Sort by the column
+        # dates so the calculation remains correct if that order changes.
+        periods = pd.to_datetime(values.index, errors="coerce")
+        if periods.notna().all():
+            values.index = periods
+            values = values.sort_index()
+        else:
+            values = values.iloc[::-1]
+
+        values = values.dropna()
+        if len(values) < 2:
+            continue
+
+        previous_revenue = float(values.iloc[-2])
+        latest_revenue = float(values.iloc[-1])
+        if previous_revenue == 0:
+            continue
+
+        return round(((latest_revenue - previous_revenue) / abs(previous_revenue)) * 100, 2)
+
+    return None
 
 
 # ─────────────────────────────────────────────

@@ -1,6 +1,11 @@
 import logging
+import os
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
+import webbrowser
 from pathlib import Path
 
 from sqlalchemy import text
@@ -9,6 +14,58 @@ from db_bootstrap import get_engine
 from db_bootstrap import setup_logging
 
 setup_logging()
+
+DASHBOARD_URL = "http://127.0.0.1:8050"
+
+
+def open_dashboard() -> None:
+    """Start the dashboard if needed, wait until it responds, and open it."""
+    project_root = Path(__file__).resolve().parent
+
+    def is_ready() -> bool:
+        try:
+            with urllib.request.urlopen(DASHBOARD_URL, timeout=2) as response:
+                return response.status == 200
+        except (OSError, urllib.error.URLError):
+            return False
+
+    if not is_ready():
+        environment = os.environ.copy()
+        environment.setdefault("PYTHONIOENCODING", "utf-8")
+        creation_flags = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0)
+        )
+        subprocess.Popen(
+            [sys.executable, "app.py"],
+            cwd=project_root,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creation_flags,
+        )
+
+    for _ in range(45):
+        if is_ready():
+            refresh_request = urllib.request.Request(
+                f"{DASHBOARD_URL}/api/refresh-data",
+                data=b"",
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(refresh_request, timeout=15) as response:
+                    logging.info("Dashboard refreshed after pipeline (HTTP %s)", response.status)
+            except (OSError, urllib.error.URLError) as exc:
+                logging.warning("Dashboard did not accept a data refresh request: %s", exc)
+
+            webbrowser.open(DASHBOARD_URL)
+            print(f"Dashboard opened at {DASHBOARD_URL}")
+            return
+        time.sleep(1)
+
+    logging.error("Dashboard did not become ready at %s", DASHBOARD_URL)
+    print(f"Pipeline completed, but the dashboard did not start at {DASHBOARD_URL}")
 
 
 def verify_price_history_consistency() -> bool:
@@ -92,6 +149,7 @@ def main() -> None:
             raise SystemExit(1)
 
     print("\nPipeline completed successfully.")
+    open_dashboard()
 
 
 if __name__ == "__main__":

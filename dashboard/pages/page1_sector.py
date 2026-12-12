@@ -312,11 +312,7 @@ def render_page1(stock):
             dcc.Graph(figure=_build_bubble_chart(stock), config={"displaylogo": False}, style={"height": "330px"}),
             dcc.Graph(figure=_build_pe_margin_bars(stock), config={"displaylogo": False}, style={"height": "330px"}),
             html.Div(
-                style={"display": "grid", "gridTemplateColumns": "1fr 2fr", "gap": "16px", "alignItems": "start"},
                 children=[
-                    dcc.Graph(figure=_build_signal_donut(stock), config={"displaylogo": False}, style={"height": "330px"}),
-                    html.Div(
-                        children=[
                             html.Div(
                                 style={"display": "flex", "gap": "10px", "marginBottom": "10px", "flexWrap": "nowrap", "alignItems": "center"},
                                 children=[
@@ -340,15 +336,13 @@ def render_page1(stock):
                             ),
                             html.Div(id="p1-table-container", children=_company_table(stock)[0]),
                             dcc.Store(id="p1-page-index", data=0),
-                        ]
-                    ),
                 ],
             ),
         ]
     )
 
 
-def register_page1_callbacks(app, stock_df):
+def register_page1_callbacks(app, get_stock_df):
     @app.callback(
         Output("p1-table-container", "children"),
         Output("p1-page-info", "children"),
@@ -363,6 +357,11 @@ def register_page1_callbacks(app, stock_df):
         State("p1-page-index", "data"),
     )
     def update_table(sector_values, company_values, signal_values, prev_clicks, next_clicks, page_index):
+        stock_df = get_stock_df()
+        if stock_df is None or stock_df.empty:
+            empty = html.Div("No stock snapshot data available.", style={"color": "#5f7387"})
+            return empty, "Showing 0 of 0 companies", True, True, 0
+
         trigger = dash.callback_context.triggered[0]["prop_id"].split(".")[0] if dash.callback_context.triggered else ""
         sectors = sector_values if isinstance(sector_values, list) else ([sector_values] if sector_values else [])
         companies = company_values if isinstance(company_values, list) else ([company_values] if company_values else [])
