@@ -110,3 +110,5 @@ The dashboard runs on `http://127.0.0.1:8050` and includes an in-app APScheduler
 ## 🏁 Conclusion
 
 StockLens bridges the gap between **raw financial data and actionable understanding**, helping users make informed comparisons without relying on speculation.
+
+Dashboard: https://stocklens-xwro.onrender.com/
